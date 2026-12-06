@@ -15,7 +15,7 @@ import {
   type ToneHandle,
   type ToneId,
 } from '@/lib/tones'
-import { isNative, prepareNativeAlarm, testNativeAlarm, type AlarmTestResult } from '@/lib/native-alarm'
+import { isNative, openBatterySettings, prepareNativeAlarm, testNativeAlarm, type AlarmTestResult } from '@/lib/native-alarm'
 import { getNotificationState, sendTestNotification, type NotificationState } from '@/lib/reminders'
 
 type Props = {
@@ -241,6 +241,15 @@ export function ReminderField({ value, onChange, tone, onToneChange, alarm, onAl
         <div className="flex flex-col gap-2">
           <Button type="button" variant="outline" size="sm" className="self-start" disabled={testing} onClick={() => void runAlarmTest()}>
             اختبار منبه الأندرويد بعد 10 ثوانٍ
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="self-start"
+            onClick={() => void openBatterySettings().catch(() => {})}
+          >
+            السماح بالعمل في الخلفية (البطارية - سامسونج)
           </Button>
           {testResult && (
             <p role="status" className={cn('text-sm', testResult.ok ? 'text-primary' : 'text-destructive')}>

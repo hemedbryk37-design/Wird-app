@@ -53,12 +53,304 @@ if (existsSync('android-assets/raw')) {
 }
 writeFileSync(`${raw}/wird_alarm.wav`, alarmWav(24))
 
+const JAVA_SOURCES = {
+  'MainActivity.java': `package com.wird.app;
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(WirdAlarmPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+}
+`,
+  'WirdAlarmScheduler.java': `package com.wird.app;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class WirdAlarmScheduler {
+    static final String PREFS = "wird_alarms";
+    static final String KEY = "list";
+    static final String ACTION = "com.wird.app.WIRD_ALARM";
+
+    private static PendingIntent receiverIntent(Context c, int id, String title, String body, int flags) {
+        Intent i = new Intent(c, WirdAlarmReceiver.class).setAction(ACTION);
+        i.putExtra("id", id);
+        i.putExtra("title", title);
+        i.putExtra("body", body);
+        return PendingIntent.getBroadcast(c, id, i, flags | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    static void scheduleOne(Context c, int id, long at, String title, String body) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        Intent show = new Intent(c, MainActivity.class);
+        PendingIntent showPi = PendingIntent.getActivity(c, id, show, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent op = receiverIntent(c, id, title, body, PendingIntent.FLAG_UPDATE_CURRENT);
+        am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, showPi), op);
+    }
+
+    static void cancelOne(Context c, int id) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        PendingIntent pi = receiverIntent(c, id, "", "", PendingIntent.FLAG_NO_CREATE);
+        if (pi != null) {
+            am.cancel(pi);
+            pi.cancel();
+        }
+    }
+
+    private static JSONArray load(Context c) {
+        SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        try {
+            return new JSONArray(p.getString(KEY, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private static void save(Context c, JSONArray list) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, list.toString()).apply();
+    }
+
+    static void apply(Context c, JSONArray incoming, boolean append) throws Exception {
+        JSONArray current = load(c);
+        JSONArray next = new JSONArray();
+        if (append) {
+            for (int i = 0; i < current.length(); i++) {
+                JSONObject o = current.getJSONObject(i);
+                boolean replaced = false;
+                for (int k = 0; k < incoming.length(); k++) {
+                    if (incoming.getJSONObject(k).getInt("id") == o.getInt("id")) replaced = true;
+                }
+                if (!replaced) next.put(o);
+            }
+        } else {
+            for (int i = 0; i < current.length(); i++) cancelOne(c, current.getJSONObject(i).getInt("id"));
+        }
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < incoming.length(); i++) {
+            JSONObject o = incoming.getJSONObject(i);
+            if (o.getLong("at") <= now) continue;
+            scheduleOne(c, o.getInt("id"), o.getLong("at"), o.optString("title", ""), o.optString("body", ""));
+            next.put(o);
+        }
+        save(c, next);
+    }
+
+    static void cancelAll(Context c) {
+        JSONArray current = load(c);
+        for (int i = 0; i < current.length(); i++) {
+            try {
+                cancelOne(c, current.getJSONObject(i).getInt("id"));
+            } catch (Exception ignored) {
+            }
+        }
+        save(c, new JSONArray());
+    }
+
+    static void remove(Context c, int id) {
+        JSONArray current = load(c);
+        JSONArray next = new JSONArray();
+        for (int i = 0; i < current.length(); i++) {
+            try {
+                JSONObject o = current.getJSONObject(i);
+                if (o.getInt("id") != id) next.put(o);
+            } catch (Exception ignored) {
+            }
+        }
+        save(c, next);
+    }
+
+    static void restore(Context c) {
+        JSONArray current = load(c);
+        JSONArray next = new JSONArray();
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < current.length(); i++) {
+            try {
+                JSONObject o = current.getJSONObject(i);
+                if (o.getLong("at") > now) {
+                    scheduleOne(c, o.getInt("id"), o.getLong("at"), o.optString("title", ""), o.optString("body", ""));
+                    next.put(o);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        save(c, next);
+    }
+}
+`,
+  'WirdAlarmReceiver.java': `package com.wird.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.PowerManager;
+import androidx.core.app.NotificationCompat;
+
+public class WirdAlarmReceiver extends BroadcastReceiver {
+    static final String CHANNEL = "wird_alarm_native";
+
+    @Override
+    public void onReceive(Context c, Intent intent) {
+        int id = intent.getIntExtra("id", 1);
+        String title = intent.getStringExtra("title");
+        String body = intent.getStringExtra("body");
+        if (title == null) title = "حان وقت الورد";
+        if (body == null) body = "";
+
+        PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+        PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wird:alarm");
+        wl.acquire(15000);
+
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        Uri sound = Uri.parse("android.resource://" + c.getPackageName() + "/raw/wird_alarm");
+        long[] pattern = new long[] {0, 700, 300, 700, 300, 700, 300, 700};
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = nm.getNotificationChannel(CHANNEL);
+            if (ch == null) {
+                ch = new NotificationChannel(CHANNEL, "منبه الورد", NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("منبه الورد اليومي");
+                AudioAttributes aa = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                ch.setSound(sound, aa);
+                ch.enableVibration(true);
+                ch.setVibrationPattern(pattern);
+                ch.enableLights(true);
+                ch.setBypassDnd(true);
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+        }
+
+        Intent open = new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pi = PendingIntent.getActivity(c, id, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        NotificationCompat.Builder b = new NotificationCompat.Builder(c, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .setFullScreenIntent(pi, true);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            b.setSound(sound, AudioManager.STREAM_ALARM).setVibrate(pattern);
+        }
+        Notification n = b.build();
+        n.flags |= Notification.FLAG_INSISTENT;
+        nm.notify(id, n);
+
+        WirdAlarmScheduler.remove(c, id);
+    }
+}
+`,
+  'WirdBootReceiver.java': `package com.wird.app;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
+public class WirdBootReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context c, Intent intent) {
+        WirdAlarmScheduler.restore(c);
+    }
+}
+`,
+  'WirdAlarmPlugin.java': `package com.wird.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.provider.Settings;
+import androidx.core.app.NotificationManagerCompat;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import org.json.JSONArray;
+
+@CapacitorPlugin(name = "WirdAlarm")
+public class WirdAlarmPlugin extends Plugin {
+
+    @PluginMethod
+    public void schedule(PluginCall call) {
+        try {
+            Context c = getContext();
+            JSArray arr = call.getArray("alarms", new JSArray());
+            boolean append = Boolean.TRUE.equals(call.getBoolean("append", false));
+            JSONArray list = new JSONArray();
+            for (int i = 0; i < arr.length(); i++) list.put(arr.getJSONObject(i));
+            WirdAlarmScheduler.apply(c, list, append);
+            JSObject r = new JSObject();
+            r.put("scheduled", list.length());
+            r.put("notificationsEnabled", NotificationManagerCompat.from(c).areNotificationsEnabled());
+            r.put("firstAt", list.length() > 0 ? list.getJSONObject(0).optLong("at") : 0);
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject(e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void cancelAll(PluginCall call) {
+        try {
+            WirdAlarmScheduler.cancelAll(getContext());
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        try {
+            Intent i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+}
+`,
+}
+
+const javaDir = `${main}/java/com/wird/app`
+mkdirSync(javaDir, { recursive: true })
+for (const [name, source] of Object.entries(JAVA_SOURCES)) writeFileSync(`${javaDir}/${name}`, source)
+
 const manifestPath = `${main}/AndroidManifest.xml`
 let manifest = readFileSync(manifestPath, 'utf8')
 const permissions = [
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.SCHEDULE_EXACT_ALARM',
   'android.permission.USE_EXACT_ALARM',
+  'android.permission.USE_FULL_SCREEN_INTENT',
   'android.permission.WAKE_LOCK',
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.VIBRATE',
@@ -70,11 +362,25 @@ if (missing.length) {
   writeFileSync(manifestPath, manifest)
 }
 
+if (!manifest.includes('WirdAlarmReceiver')) {
+  const receivers = [
+    '        <receiver android:name=".WirdAlarmReceiver" android:exported="false" />',
+    '        <receiver android:name=".WirdBootReceiver" android:exported="true">',
+    '            <intent-filter>',
+    '                <action android:name="android.intent.action.BOOT_COMPLETED" />',
+    '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />',
+    '            </intent-filter>',
+    '        </receiver>',
+  ].join('\n')
+  manifest = manifest.replace('</application>', `${receivers}\n    </application>`)
+  writeFileSync(manifestPath, manifest)
+}
+
 const gradlePath = 'android/app/build.gradle'
 if (existsSync(gradlePath) && existsSync('android-assets/wird.keystore')) {
   cpSync('android-assets/wird.keystore', 'android/app/wird.keystore')
   let gradle = readFileSync(gradlePath, 'utf8')
-  gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 2').replace(/versionName\s+"[^"]*"/, 'versionName "3.2"')
+  gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 3').replace(/versionName\s+"[^"]*"/, 'versionName "4.0"')
   if (!gradle.includes('signingConfigs.wird')) {
     const signing = [
       '    signingConfigs {',

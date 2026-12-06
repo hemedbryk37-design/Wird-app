@@ -12,6 +12,22 @@ export const isNative = () =>
 
 const loadPlugin = async () => (await import('@capacitor/local-notifications')).LocalNotifications
 
+type WirdAlarmApi = {
+  schedule: (options: {
+    alarms: { id: number; at: number; title: string; body: string }[]
+    append?: boolean
+  }) => Promise<{ scheduled: number; notificationsEnabled: boolean; firstAt: number }>
+  cancelAll: () => Promise<void>
+  openBatterySettings: () => Promise<void>
+}
+
+const loadWirdAlarm = async () => {
+  const { registerPlugin } = await import('@capacitor/core')
+  return registerPlugin<WirdAlarmApi>('WirdAlarm')
+}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : typeof e === 'string' ? e : JSON.stringify(e))
+
 const hash = (value: string) => {
   let h = 2166136261
   for (let i = 0; i < value.length; i++) {
@@ -51,13 +67,18 @@ export async function prepareNativeAlarm() {
   if (!isNative()) return
   const plugin = await loadPlugin()
   await plugin.requestPermissions()
-  const exact = await plugin.checkExactNotificationSetting().catch(() => null)
-  if (exact && exact.exact_alarm !== 'granted') await plugin.changeExactNotificationSetting().catch(() => {})
+}
+
+export async function openBatterySettings() {
+  if (!isNative()) return
+  const alarm = await loadWirdAlarm()
+  await alarm.openBatterySettings()
 }
 
 export async function scheduleNativeAlarms(plans: SavedPlan[]) {
   if (!isNative()) return
   const plugin = await loadPlugin()
+  const alarmApi = await loadWirdAlarm()
   const now = Date.now()
   const limit = now + HORIZON_DAYS * 86400000
   const items: { at: Date; plan: SavedPlan; entry: ScheduleEntry }[] = []
@@ -75,33 +96,47 @@ export async function scheduleNativeAlarms(plans: SavedPlan[]) {
   }
   items.sort((a, b) => a.at.getTime() - b.at.getTime())
   const chosen = items.slice(0, MAX_PENDING)
+  const alarms = chosen.filter((i) => i.plan.alarmMode)
+  const normals = chosen.filter((i) => !i.plan.alarmMode)
 
   const pending = await plugin.getPending()
   if (pending.notifications.length) {
     await plugin.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) })
   }
-  if (!chosen.length) return
-
-  const granted = await plugin.checkPermissions()
-  if (granted.display !== 'granted') {
-    const asked = await plugin.requestPermissions()
-    if (asked.display !== 'granted') return
+  if (!chosen.length) {
+    await alarmApi.cancelAll().catch(() => {})
+    return
   }
 
+  const granted = await plugin.requestPermissions()
+  if (granted.display !== 'granted') return
+
+  await alarmApi
+    .schedule({
+      alarms: alarms.map(({ at, plan, entry }) => ({
+        id: hash(`${plan.id}:${entry.index}`),
+        at: at.getTime(),
+        title: reminderTitle(plan),
+        body: reminderBody(plan, entry),
+      })),
+    })
+    .catch(() => {})
+
+  if (!normals.length) return
   const channels = new Map<string, ReturnType<typeof channelFor>>()
-  for (const { plan } of chosen) {
-    const channel = channelFor(plan.tone ?? DEFAULT_TONE, !!plan.alarmMode)
+  for (const { plan } of normals) {
+    const channel = channelFor(plan.tone ?? DEFAULT_TONE, false)
     channels.set(channel.id, channel)
   }
   for (const channel of channels.values()) await plugin.createChannel(channel)
 
   await plugin.schedule({
-    notifications: chosen.map(({ at, plan, entry }) => ({
+    notifications: normals.map(({ at, plan, entry }) => ({
       id: hash(`${plan.id}:${entry.index}`),
       title: reminderTitle(plan),
       body: reminderBody(plan, entry),
-      channelId: channelFor(plan.tone ?? DEFAULT_TONE, !!plan.alarmMode).id,
-      schedule: { at, allowWhileIdle: true },
+      channelId: channelFor(plan.tone ?? DEFAULT_TONE, false).id,
+      schedule: { at, allowWhileIdle: true, ...({ exact: true } as object) },
       autoCancel: true,
     })),
   })
@@ -109,40 +144,32 @@ export async function scheduleNativeAlarms(plans: SavedPlan[]) {
 
 export type AlarmTestResult = { ok: boolean; message: string }
 
+const clock = (ms: number) =>
+  new Date(ms).toLocaleTimeString('ar-EG-u-ca-islamic-umalqura', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+
 export async function testNativeAlarm(): Promise<AlarmTestResult> {
   if (!isNative()) return { ok: false, message: 'هذا الاختبار متاح داخل تطبيق أندرويد فقط.' }
   try {
     const plugin = await loadPlugin()
-    let granted = await plugin.checkPermissions()
-    if (granted.display !== 'granted') granted = await plugin.requestPermissions()
+    const granted = await plugin.requestPermissions()
     if (granted.display !== 'granted') {
       return { ok: false, message: 'صلاحية الإشعارات غير ممنوحة. فعّلها من إعدادات الهاتف ثم أعد الاختبار.' }
     }
-    const exact = await plugin.checkExactNotificationSetting().catch(() => null)
-    if (exact && exact.exact_alarm !== 'granted') {
-      await plugin.changeExactNotificationSetting().catch(() => {})
-      return { ok: false, message: 'فعّل «المنبهات والتذكيرات» للتطبيق من الإعدادات التي فُتحت، ثم أعد الاختبار.' }
-    }
-    await plugin.createChannel(channelFor('calm', true))
-    await plugin.cancel({ notifications: [{ id: TEST_ID }] }).catch(() => {})
-    await plugin.schedule({
-      notifications: [
-        {
-          id: TEST_ID,
-          title: 'اختبار منبه الورد',
-          body: 'نجح المنبه. هكذا ستصلك تنبيهات الورد.',
-          channelId: ALARM_CHANNEL,
-          schedule: { at: new Date(Date.now() + 10000), allowWhileIdle: true },
-          autoCancel: true,
-        },
-      ],
+    const alarmApi = await loadWirdAlarm()
+    const at = Date.now() + 10000
+    const result = await alarmApi.schedule({
+      append: true,
+      alarms: [{ id: TEST_ID, at, title: 'اختبار منبه الورد', body: 'نجح المنبه الأصلي. هكذا ستصلك تنبيهات الورد.' }],
     })
-    const pending = await plugin.getPending()
-    if (!pending.notifications.some((n) => n.id === TEST_ID)) {
-      return { ok: false, message: 'لم تُسجَّل الجدولة في النظام. تحقق من صلاحيات المنبهات.' }
+    if (!result.scheduled) return { ok: false, message: 'لم تُسجَّل الجدولة في النظام.' }
+    if (!result.notificationsEnabled) {
+      return { ok: false, message: 'تمت الجدولة لكن الإشعارات معطّلة للتطبيق في النظام، فلن يظهر المنبه. فعّلها من إعدادات الهاتف.' }
     }
-    return { ok: true, message: 'تمت الجدولة بنجاح. أغلق التطبيق تماماً وانتظر ١٠ ثوانٍ ليرنّ المنبه.' }
+    return {
+      ok: true,
+      message: `تمت الجدولة بنجاح عبر AlarmManager.setAlarmClock على الساعة ${clock(result.firstAt || at)}. أغلق التطبيق تماماً وانتظر ١٠ ثوانٍ.`,
+    }
   } catch (e) {
-    return { ok: false, message: `تعذّرت الجدولة: ${e instanceof Error ? e.message : String(e)}` }
+    return { ok: false, message: `تعذّرت الجدولة: ${errorText(e)}` }
   }
 }

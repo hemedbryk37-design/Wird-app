@@ -1,3 +1,4 @@
+import { readFileBuffer, readFileText } from './file-read'
 import { HEMISTICH_SEPARATOR } from './progress'
 import { formatNumber, type ScheduleEntry, type UnitKey } from './plan'
 
@@ -141,7 +142,12 @@ export function distributeText(unit: UnitKey, segments: string[], schedule: Sche
 }
 
 export async function readTextFile(file: File) {
-  const buffer = await file.arrayBuffer()
+  let buffer: ArrayBuffer
+  try {
+    buffer = await readFileBuffer(file)
+  } catch {
+    return (await readFileText(file)).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  }
   const bytes = new Uint8Array(buffer)
   let encoding = 'utf-8'
   if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le'
@@ -152,7 +158,11 @@ export async function readTextFile(file: File) {
     text = new TextDecoder(encoding, { fatal: true }).decode(buffer)
   } catch {
     // Older Arabic text files are often saved in the Windows Arabic code page.
-    text = new TextDecoder('windows-1256').decode(buffer)
+    try {
+      text = new TextDecoder('windows-1256').decode(buffer)
+    } catch {
+      text = await readFileText(file, 'windows-1256')
+    }
   }
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
 }

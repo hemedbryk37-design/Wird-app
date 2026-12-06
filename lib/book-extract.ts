@@ -1,4 +1,6 @@
 import { MAX_IMPORT_BYTES, readTextFile } from './book-import'
+import { readFileBuffer } from './file-read'
+import { isNative } from './native-alarm'
 import { buildPdfText, rowsFromPieces, type PdfPiece, type PdfRow } from './pdf-text'
 
 export class ImportError extends Error {}
@@ -33,7 +35,7 @@ async function extractDocx(file: File) {
     extractRawText?: (i: { arrayBuffer: ArrayBuffer }) => Promise<{ value: string }>
   }
   const api = mod.default ?? mod
-  const result = await api.extractRawText!({ arrayBuffer: await file.arrayBuffer() })
+  const result = await api.extractRawText!({ arrayBuffer: await readFileBuffer(file) })
   return result.value
 }
 
@@ -61,7 +63,7 @@ function resolvePath(base: string, href: string) {
 
 async function extractEpub(file: File) {
   const { default: JSZip } = await import('jszip')
-  const zip = await JSZip.loadAsync(await file.arrayBuffer())
+  const zip = await JSZip.loadAsync(await readFileBuffer(file))
   const container = await zip.file('META-INF/container.xml')?.async('string')
   if (!container) throw new ImportError('ملف EPUB غير صالح.')
   const xml = (s: string) => new DOMParser().parseFromString(s, 'application/xml')
@@ -99,10 +101,23 @@ const errorDetails = (e: unknown) => {
   return text.replace(/\s+/g, ' ').slice(0, 220)
 }
 
+async function useMainThreadWorker() {
+  const worker = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs')
+  ;(globalThis as unknown as { pdfjsWorker?: unknown }).pdfjsWorker = worker
+}
+
 async function openPdf(pdfjs: PdfLib, buffer: ArrayBuffer) {
   pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js'
   const open = () =>
     pdfjs.getDocument({ data: new Uint8Array(buffer.slice(0)), isEvalSupported: false, useSystemFonts: false }).promise
+  if (isNative()) {
+    try {
+      await useMainThreadWorker()
+      return await open()
+    } catch (e) {
+      throw new Error(`فشل قارئ PDF داخل أندرويد (${errorDetails(e)})`)
+    }
+  }
   try {
     return await open()
   } catch (first) {
@@ -119,7 +134,7 @@ async function openPdf(pdfjs: PdfLib, buffer: ArrayBuffer) {
 
 async function extractPdf(file: File) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
-  const doc = await openPdf(pdfjs, await file.arrayBuffer())
+  const doc = await openPdf(pdfjs, await readFileBuffer(file))
   const pages: PdfRow[][] = []
   let failed = 0
   let lastError: unknown = null

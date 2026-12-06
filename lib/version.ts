@@ -1,2 +1,2 @@
-export const APP_VERSION = '3.2'
-export const APP_VERSION_NOTE = 'إتقان عربي PDF، منبه أندرويد محلي، وأيقونة جديدة'
+export const APP_VERSION = '4.0'
+export const APP_VERSION_NOTE = 'قراءة موثوقة للملفات، ومنبه أندرويد أصلي يعمل مع سامسونج'
