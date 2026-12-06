@@ -7,6 +7,7 @@ import { DEFAULT_TONE, playTone, type ToneId } from '@/lib/tones'
 import type { SavedPlan } from '@/lib/plan'
 import { notifyIfDue, parseTime } from '@/lib/reminders'
 import { isNative, scheduleNativeAlarms } from '@/lib/native-alarm'
+import { registerWebAlarmStop } from '@/lib/alarm-control'
 import { useLocalStorage } from '@/lib/use-local-storage'
 
 const NO_PLANS: SavedPlan[] = []
@@ -26,6 +27,11 @@ export function AppServices() {
       stopRef.current = handle.stop
       void handle.done.then(() => setRinging(null))
     })
+  }, [])
+
+  useEffect(() => {
+    registerWebAlarmStop(() => stopRef.current?.())
+    return () => registerWebAlarmStop(null)
   }, [])
 
   useEffect(() => {

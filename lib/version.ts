@@ -1,2 +1,2 @@
-export const APP_VERSION = '4.0'
-export const APP_VERSION_NOTE = 'قراءة موثوقة للملفات، ومنبه أندرويد أصلي يعمل مع سامسونج'
+export const APP_VERSION = '4.1'
+export const APP_VERSION_NOTE = 'زر الإغلاق والرجوع، منبه أندرويد أصلي، وإتقان PDF العربي'

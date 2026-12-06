@@ -1,12 +1,16 @@
 import { formatNumber, formatQuantity, toISODate, type SavedPlan, type ScheduleEntry } from './plan'
 import { progressKey, type PlanProgress } from './progress'
 
+import { isNative } from './platform'
+
 export type NotificationState = NotificationPermission | 'unsupported'
 
 export const notificationsSupported = () => typeof window !== 'undefined' && 'Notification' in window
 
-export const getNotificationState = (): NotificationState =>
-  notificationsSupported() ? Notification.permission : 'unsupported'
+export const getNotificationState = (): NotificationState => {
+  if (isNative()) return 'granted'
+  return notificationsSupported() ? Notification.permission : 'unsupported'
+}
 
 const notifiedKey = (planId: string) => `mutabaa:notified:${planId}`
 

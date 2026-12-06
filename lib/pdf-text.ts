@@ -131,6 +131,18 @@ const PHRASE_RULES = PHRASES.map(
   ([from, to]) => [new RegExp(`(^|[^${LETTER}])${from.replace(/ /g, '\\s+')}(?![${LETTER}])`, 'g'), to] as const,
 )
 
+function dictionaryWord(word: string) {
+  const key = word.replace(MARKS_ALL, '')
+  const direct = REVERSED.get(key)
+  if (direct) return direct
+  const prefix = key.slice(-1)
+  if ('وفبلكس'.includes(prefix) && key.length > 3) {
+    const rest = REVERSED.get(key.slice(0, -1))
+    if (rest) return prefix + rest
+  }
+  return null
+}
+
 function fixWord(word: string) {
   const bad = badness(word)
   if (bad > 0) {
@@ -146,15 +158,40 @@ function fixWord(word: string) {
     }
     if (best !== word) return best
   }
-  const key = word.replace(MARKS_ALL, '')
-  const direct = REVERSED.get(key)
-  if (direct) return direct
-  const prefix = key.slice(-1)
-  if ('وفبلكس'.includes(prefix) && key.length > 3) {
-    const rest = REVERSED.get(key.slice(0, -1))
-    if (rest) return prefix + rest
-  }
+  const known = dictionaryWord(word)
+  if (known) return known
   return word
+}
+
+const FORWARD_PHRASES = ['صلى الله عليه وآله وسلم', 'صلى الله عليه وعلى آله وسلم', 'صلى الله عليه وسلم']
+const FORWARD_RULES = FORWARD_PHRASES.map(
+  (phrase) => new RegExp(`(^|[^${LETTER}])${phrase.replace(/ /g, '\\s+')}(?![${LETTER}])`, 'g'),
+)
+
+function signalCount(line: string) {
+  let count = 0
+  for (const m of line.matchAll(RUN)) {
+    if (badness(m[0]) > 0 || dictionaryWord(m[0]) !== null) count++
+  }
+  return count
+}
+
+export function fixArabicLine(line: string) {
+  try {
+    const before = signalCount(line)
+    if (before >= 1) {
+      const reversed = reverseLine(line)
+      const after = signalCount(reversed)
+      if (after < before && (after === 0 || after * 4 <= before) && orientationScore(reversed) >= orientationScore(line)) {
+        let out = reversed
+        for (const rule of FORWARD_RULES) out = out.replace(rule, (_m, lead: string) => `${lead}ﷺ`)
+        return fixArabicWords(out)
+      }
+    }
+    return fixArabicWords(line)
+  } catch {
+    return line
+  }
 }
 
 export function fixArabicWords(line: string) {
@@ -256,7 +293,7 @@ function buildPdfTextUnsafe(pages: PdfRow[][]) {
     const d = diffs[i]
     const flip = Math.abs(d) >= 3 ? d > 0 : overall >= 3
     const oriented = flip ? rows.map((r) => ({ y: r.y, text: reverseLine(r.text) })) : rows
-    return paragraphs(oriented.map((r) => ({ y: r.y, text: fixArabicWords(r.text) })))
+    return paragraphs(oriented.map((r) => ({ y: r.y, text: fixArabicLine(r.text) })))
   })
   return out.join('\n\f\n')
 }

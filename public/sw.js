@@ -1,4 +1,4 @@
-const CACHE = 'wird-cache-v4'
+const CACHE = 'wird-cache-v4-1'
 const PRECACHE = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-icon.png', '/pdf.worker.min.js']
 
 self.addEventListener('install', (event) => {

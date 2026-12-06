@@ -1,6 +1,6 @@
 'use client'
 
-import { ArrowRight, HardDrive, Share2 } from 'lucide-react'
+import { HardDrive, Share2 } from 'lucide-react'
 import { celebrate } from '@/lib/feedback'
 import { buildShareText, shareToWhatsApp } from '@/lib/share'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import { formatLongDate, formatNumber, formatQuantity, type SavedPlan, planRemai
 import { formatBytes, progressKey, textPrefix, type PlanProgress } from '@/lib/progress'
 import { useLocalStorage, useStorageBytes } from '@/lib/use-local-storage'
 import { DayCard } from './day-card'
+import { AppBar } from '@/components/app-bar'
 
 const EMPTY_PROGRESS: PlanProgress = {}
 
@@ -37,12 +38,10 @@ export function PlanTracker({ plan, onBack }: Props) {
     setProgress((prev) => ({ ...prev, [index]: { done: true, purged: true } }))
 
   return (
+    <>
+    <AppBar title={plan.title || 'متابعة الورد'} onBack={onBack} />
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-8 md:px-8 md:py-12">
-      <div className="flex items-center justify-between gap-2">
-        <Button variant="ghost" size="sm" onClick={onBack} className="-ms-2">
-          <ArrowRight aria-hidden />
-          العودة إلى الخطط
-        </Button>
+      <div className="flex items-center justify-end gap-2">
         <Button
           size="sm"
           variant="outline"
@@ -123,5 +122,6 @@ export function PlanTracker({ plan, onBack }: Props) {
         </ol>
       </section>
     </main>
+    </>
   )
 }

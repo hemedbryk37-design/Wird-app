@@ -1,14 +1,13 @@
+import { isNative } from './platform'
 import { parseISODate, type SavedPlan, type ScheduleEntry } from './plan'
 import { DEFAULT_TONE, type ToneId } from './tones'
 import { parseTime, readProgress, reminderBody, reminderTitle } from './reminders'
 
+export { isNative }
+
 const HORIZON_DAYS = 45
 const MAX_PENDING = 120
 
-type CapacitorGlobal = { isNativePlatform?: () => boolean }
-
-export const isNative = () =>
-  typeof window !== 'undefined' && !!(window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor?.isNativePlatform?.()
 
 const loadPlugin = async () => (await import('@capacitor/local-notifications')).LocalNotifications
 
@@ -19,6 +18,7 @@ type WirdAlarmApi = {
   }) => Promise<{ scheduled: number; notificationsEnabled: boolean; firstAt: number }>
   cancelAll: () => Promise<void>
   openBatterySettings: () => Promise<void>
+  stopAlarm: () => Promise<void>
 }
 
 const loadWirdAlarm = async () => {
@@ -67,6 +67,12 @@ export async function prepareNativeAlarm() {
   if (!isNative()) return
   const plugin = await loadPlugin()
   await plugin.requestPermissions()
+}
+
+export async function stopNativeAlarm() {
+  if (!isNative()) return
+  const alarm = await loadWirdAlarm()
+  await alarm.stopAlarm().catch(() => {})
 }
 
 export async function openBatterySettings() {

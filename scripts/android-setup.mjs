@@ -202,9 +202,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 
 public class WirdAlarmReceiver extends BroadcastReceiver {
-    static final String CHANNEL = "wird_alarm_native";
+    static final String FALLBACK_CHANNEL = "wird_alarm_native";
 
     @Override
     public void onReceive(Context c, Intent intent) {
@@ -215,18 +216,31 @@ public class WirdAlarmReceiver extends BroadcastReceiver {
         if (body == null) body = "";
 
         PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
-        PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wird:alarm");
-        wl.acquire(15000);
+        PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wird:receiver");
+        wl.acquire(10000);
 
+        WirdAlarmScheduler.remove(c, id);
+
+        try {
+            Intent service = new Intent(c, WirdAlarmService.class);
+            service.putExtra("id", id);
+            service.putExtra("title", title);
+            service.putExtra("body", body);
+            ContextCompat.startForegroundService(c, service);
+        } catch (Exception e) {
+            fallback(c, id, title, body);
+        }
+    }
+
+    private void fallback(Context c, int id, String title, String body) {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         Uri sound = Uri.parse("android.resource://" + c.getPackageName() + "/raw/wird_alarm");
         long[] pattern = new long[] {0, 700, 300, 700, 300, 700, 300, 700};
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = nm.getNotificationChannel(CHANNEL);
+            NotificationChannel ch = nm.getNotificationChannel(FALLBACK_CHANNEL);
             if (ch == null) {
-                ch = new NotificationChannel(CHANNEL, "منبه الورد", NotificationManager.IMPORTANCE_HIGH);
-                ch.setDescription("منبه الورد اليومي");
+                ch = new NotificationChannel(FALLBACK_CHANNEL, "منبه الورد", NotificationManager.IMPORTANCE_HIGH);
                 AudioAttributes aa = new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ALARM)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -234,7 +248,6 @@ public class WirdAlarmReceiver extends BroadcastReceiver {
                 ch.setSound(sound, aa);
                 ch.enableVibration(true);
                 ch.setVibrationPattern(pattern);
-                ch.enableLights(true);
                 ch.setBypassDnd(true);
                 ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 nm.createNotificationChannel(ch);
@@ -244,25 +257,182 @@ public class WirdAlarmReceiver extends BroadcastReceiver {
         Intent open = new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(c, id, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        NotificationCompat.Builder b = new NotificationCompat.Builder(c, CHANNEL)
+        NotificationCompat.Builder b = new NotificationCompat.Builder(c, FALLBACK_CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setContentTitle(title)
                 .setContentText(body)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .setFullScreenIntent(pi, true);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             b.setSound(sound, AudioManager.STREAM_ALARM).setVibrate(pattern);
         }
-        Notification n = b.build();
-        n.flags |= Notification.FLAG_INSISTENT;
-        nm.notify(id, n);
+        nm.notify(id, b.build());
+    }
+}
+`,
+  'WirdAlarmService.java': `package com.wird.app;
 
-        WirdAlarmScheduler.remove(c, id);
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.content.res.AssetFileDescriptor;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import androidx.core.app.NotificationCompat;
+
+public class WirdAlarmService extends Service {
+    static final String ACTION_STOP = "com.wird.app.STOP_ALARM";
+    static final String CHANNEL = "wird_alarm_play";
+    static final long PLAY_MS = 20000;
+
+    private MediaPlayer player;
+    private PowerManager.WakeLock wakeLock;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private int currentId = 1;
+    private String currentTitle = "حان وقت الورد";
+    private String currentBody = "";
+
+    private final Runnable finish = new Runnable() {
+        @Override
+        public void run() {
+            endPlayback(false);
+        }
+    };
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            endPlayback(true);
+            return START_NOT_STICKY;
+        }
+        if (intent != null) {
+            currentId = intent.getIntExtra("id", 1);
+            String t = intent.getStringExtra("title");
+            String b = intent.getStringExtra("body");
+            if (t != null) currentTitle = t;
+            if (b != null) currentBody = b;
+        }
+
+        Notification n = buildNotification(true);
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(currentId, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(currentId, n);
+        }
+
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (wakeLock == null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wird:alarm-play");
+        if (!wakeLock.isHeld()) wakeLock.acquire(PLAY_MS + 5000);
+
+        startSound();
+        handler.removeCallbacks(finish);
+        handler.postDelayed(finish, PLAY_MS);
+        return START_NOT_STICKY;
+    }
+
+    private void startSound() {
+        releasePlayer();
+        try {
+            player = new MediaPlayer();
+            player.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build());
+            AssetFileDescriptor afd = getResources().openRawResourceFd(R.raw.wird_alarm);
+            player.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            afd.close();
+            player.setLooping(true);
+            player.prepare();
+            player.start();
+        } catch (Exception e) {
+            releasePlayer();
+        }
+    }
+
+    private void releasePlayer() {
+        if (player != null) {
+            try {
+                player.stop();
+            } catch (Exception ignored) {
+            }
+            player.release();
+            player = null;
+        }
+    }
+
+    private void endPlayback(boolean remove) {
+        handler.removeCallbacks(finish);
+        releasePlayer();
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        if (remove) {
+            stopForeground(true);
+        } else {
+            stopForeground(false);
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            nm.notify(currentId, buildNotification(false));
+        }
+        stopSelf();
+    }
+
+    private Notification buildNotification(boolean playing) {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL) == null) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL, "تشغيل منبه الورد", NotificationManager.IMPORTANCE_HIGH);
+            ch.setSound(null, null);
+            ch.enableVibration(true);
+            ch.setVibrationPattern(new long[] {0, 700, 300, 700, 300, 700});
+            ch.setBypassDnd(true);
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            nm.createNotificationChannel(ch);
+        }
+
+        Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent openPi = PendingIntent.getActivity(this, currentId, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(currentTitle)
+                .setContentText(currentBody)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(currentBody))
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(openPi)
+                .setFullScreenIntent(openPi, true);
+
+        if (playing) {
+            Intent stop = new Intent(this, WirdAlarmService.class).setAction(ACTION_STOP);
+            PendingIntent stopPi = PendingIntent.getService(this, currentId, stop, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            b.setOngoing(true).addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف المنبه", stopPi);
+        } else {
+            b.setOngoing(false).setAutoCancel(true);
+        }
+        return b.build();
+    }
+
+    @Override
+    public void onDestroy() {
+        handler.removeCallbacks(finish);
+        releasePlayer();
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        super.onDestroy();
     }
 }
 `,
@@ -326,6 +496,18 @@ public class WirdAlarmPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void stopAlarm(PluginCall call) {
+        try {
+            Context c = getContext();
+            Intent i = new Intent(c, WirdAlarmService.class).setAction(WirdAlarmService.ACTION_STOP);
+            c.startService(i);
+            call.resolve();
+        } catch (Exception e) {
+            call.resolve();
+        }
+    }
+
+    @PluginMethod
     public void openBatterySettings(PluginCall call) {
         try {
             Intent i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
@@ -351,6 +533,8 @@ const permissions = [
   'android.permission.SCHEDULE_EXACT_ALARM',
   'android.permission.USE_EXACT_ALARM',
   'android.permission.USE_FULL_SCREEN_INTENT',
+  'android.permission.FOREGROUND_SERVICE',
+  'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
   'android.permission.WAKE_LOCK',
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.VIBRATE',
@@ -362,17 +546,27 @@ if (missing.length) {
   writeFileSync(manifestPath, manifest)
 }
 
-if (!manifest.includes('WirdAlarmReceiver')) {
-  const receivers = [
-    '        <receiver android:name=".WirdAlarmReceiver" android:exported="false" />',
-    '        <receiver android:name=".WirdBootReceiver" android:exported="true">',
-    '            <intent-filter>',
-    '                <action android:name="android.intent.action.BOOT_COMPLETED" />',
-    '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />',
-    '            </intent-filter>',
-    '        </receiver>',
-  ].join('\n')
-  manifest = manifest.replace('</application>', `${receivers}\n    </application>`)
+const components = [
+  ['.WirdAlarmReceiver', '        <receiver android:name=".WirdAlarmReceiver" android:exported="false" />'],
+  [
+    '.WirdAlarmService',
+    '        <service android:name=".WirdAlarmService" android:exported="false" android:foregroundServiceType="mediaPlayback" />',
+  ],
+  [
+    '.WirdBootReceiver',
+    [
+      '        <receiver android:name=".WirdBootReceiver" android:exported="true">',
+      '            <intent-filter>',
+      '                <action android:name="android.intent.action.BOOT_COMPLETED" />',
+      '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />',
+      '            </intent-filter>',
+      '        </receiver>',
+    ].join('\n'),
+  ],
+]
+const toAdd = components.filter(([name]) => !manifest.includes(`"${name}"`)).map(([, xml]) => xml)
+if (toAdd.length) {
+  manifest = manifest.replace('</application>', `${toAdd.join('\n')}\n    </application>`)
   writeFileSync(manifestPath, manifest)
 }
 
@@ -380,7 +574,7 @@ const gradlePath = 'android/app/build.gradle'
 if (existsSync(gradlePath) && existsSync('android-assets/wird.keystore')) {
   cpSync('android-assets/wird.keystore', 'android/app/wird.keystore')
   let gradle = readFileSync(gradlePath, 'utf8')
-  gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 3').replace(/versionName\s+"[^"]*"/, 'versionName "4.0"')
+  gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 4').replace(/versionName\s+"[^"]*"/, 'versionName "4.1"')
   if (!gradle.includes('signingConfigs.wird')) {
     const signing = [
       '    signingConfigs {',

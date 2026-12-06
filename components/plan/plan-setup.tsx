@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { BookmarkCheck, Check, ChevronLeft, RotateCcw, Save } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { buildSchedule, createDefaultDraft, type PlanDraft, type SavedPlan } from '@/lib/plan'
@@ -15,6 +15,9 @@ import { SavedPlans } from './saved-plans'
 import { PlanTracker } from './plan-tracker'
 import { UpdateButton } from '@/components/update-button'
 import { APP_VERSION, APP_VERSION_NOTE } from '@/lib/version'
+import { AppBar } from '@/components/app-bar'
+import { exitApplication, onBackButton } from '@/lib/native-nav'
+import { scheduleNativeAlarms } from '@/lib/native-alarm'
 import { latestBookmark, useBookmarks, useResume } from '@/lib/bookmarks'
 
 const DRAFT_KEY = 'mutabaa:draft'
@@ -38,6 +41,22 @@ export function PlanSetup() {
   const [status, setStatus] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const trackedPlan = trackingId ? plans.find((p) => p.id === trackingId) : undefined
+  const [exitHint, setExitHint] = useState(false)
+  const backRef = useRef<() => void>(() => {})
+  backRef.current = () => {
+    if (trackedPlan) {
+      setTrackingId(null)
+      return
+    }
+    if (exitHint) {
+      void exitApplication()
+      return
+    }
+    setExitHint(true)
+    setTimeout(() => setExitHint(false), 2500)
+  }
+
+  useEffect(() => onBackButton(() => backRef.current()), [])
 
   const split = useMemo(() => (book ? splitBook(book, draft.unit) : null), [book, draft.unit])
   const effectiveDraft = useMemo(
@@ -73,7 +92,9 @@ export function PlanSetup() {
       createdAt: existing?.createdAt ?? new Date().toISOString(),
       schedule: result.entries,
     }
-    setPlans((prev) => (existing ? prev.map((p) => (p.id === id ? plan : p)) : [plan, ...prev]))
+    const nextPlans = existing ? plans.map((p) => (p.id === id ? plan : p)) : [plan, ...plans]
+    setPlans(nextPlans)
+    void scheduleNativeAlarms(nextPlans).catch(() => {})
     setEditingId(id)
     setSaveError(null)
     if (split) {
@@ -133,6 +154,8 @@ export function PlanSetup() {
   }
 
   return (
+    <>
+    <AppBar title="الورد" />
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-10 px-4 py-8 md:px-8 md:py-12">
       {hydrated && last && (
         <button
@@ -257,6 +280,15 @@ export function PlanSetup() {
         </p>
       </footer>
     </main>
+    {exitHint && (
+      <div
+        role="status"
+        className="fixed inset-x-0 bottom-6 z-50 mx-auto w-fit rounded-full bg-foreground px-4 py-2 text-sm text-background shadow-lg"
+      >
+        اضغط رجوع مرة أخرى للخروج
+      </div>
+    )}
+    </>
   )
 }
 

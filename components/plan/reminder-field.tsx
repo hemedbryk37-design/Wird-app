@@ -34,6 +34,7 @@ export function ReminderField({ value, onChange, tone, onToneChange, alarm, onAl
   const [toneError, setToneError] = useState<string | null>(null)
   const [playing, setPlaying] = useState(false)
   const [testing, setTesting] = useState(false)
+  const native = isNative()
   const [testResult, setTestResult] = useState<AlarmTestResult | null>(null)
   const handle = useRef<ToneHandle | null>(null)
 
@@ -261,7 +262,13 @@ export function ReminderField({ value, onChange, tone, onToneChange, alarm, onAl
 
       {value && (
         <div className="flex flex-col gap-2 rounded-lg bg-secondary p-3 text-sm" role="status" aria-live="polite">
-          {permission === 'granted' && (
+          {native && (
+            <p className="flex items-center gap-2 text-primary">
+              <BellRing className="size-4" aria-hidden />
+              المنبه الأصلي في أندرويد مفعّل ولا يعتمد على إشعارات المتصفح.
+            </p>
+          )}
+          {!native && permission === 'granted' && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="flex items-center gap-2 text-primary">
                 <BellRing className="size-4" aria-hidden />
@@ -272,7 +279,7 @@ export function ReminderField({ value, onChange, tone, onToneChange, alarm, onAl
               </Button>
             </div>
           )}
-          {permission === 'default' && (
+          {!native && permission === 'default' && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-pretty">اسمح بالإشعارات ليصلك تنبيه الورد في موعده.</p>
               <Button type="button" size="sm" onClick={() => void enable()}>
@@ -281,18 +288,19 @@ export function ReminderField({ value, onChange, tone, onToneChange, alarm, onAl
               </Button>
             </div>
           )}
-          {permission === 'denied' && (
+          {!native && permission === 'denied' && (
             <p className="flex items-start gap-2 text-destructive text-pretty">
               <BellOff className="mt-0.5 size-4 shrink-0" aria-hidden />
               الإشعارات محظورة. فعّلها من إعدادات الموقع في المتصفح ثم أعد تحميل الصفحة.
             </p>
           )}
-          {permission === 'unsupported' && (
+          {!native && permission === 'unsupported' && (
             <p className="text-muted-foreground text-pretty">هذا المتصفح لا يدعم الإشعارات.</p>
           )}
           <p className="text-xs text-muted-foreground text-pretty">
-            يصل التنبيه بعنوان الورد وكمية اليوم ما دام التطبيق مفتوحًا أو مثبّتًا في الخلفية، وإن فات موعده يظهر عند فتح
-            التطبيق إذا لم تُنجز ورد اليوم بعد.
+            {native
+              ? 'يُجدوَل التنبيه في نظام أندرويد نفسه، فيصلك بعنوان الورد وكمية اليوم حتى والتطبيق مغلق.'
+              : 'يصل التنبيه بعنوان الورد وكمية اليوم ما دام التطبيق مفتوحًا أو مثبّتًا في الخلفية، وإن فات موعده يظهر عند فتح التطبيق إذا لم تُنجز ورد اليوم بعد.'}
           </p>
         </div>
       )}
